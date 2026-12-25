@@ -31,7 +31,7 @@ namespace PetModATT.Client
         private static readonly System.Collections.Generic.Dictionary<string, Material> Glows = new();
         private static readonly System.Collections.Generic.Dictionary<string, Texture2D> Pictures = new();
 
-        private static Mesh Shape(int index)
+        public static Mesh Shape(int index)
         {
             if (Shapes[index]) return Shapes[index];
             if (index == 0) return Shapes[0] = PetBody.Sphere();
@@ -40,7 +40,7 @@ namespace PetModATT.Client
             return Shapes[index] = PetBody.BuildMesh("Effect", data.Vertices, data.Normals, data.Uv, data.Triangles);
         }
 
-        private static Material Solid(int index)
+        public static Material Solid(int index)
         {
             if (Solids[index]) return Solids[index];
             return Solids[index] = index switch

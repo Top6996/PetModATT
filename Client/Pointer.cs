@@ -48,6 +48,18 @@ namespace PetModATT.Client
 
         public static bool On { get; set; }
 
+        // Choosing something once: whom to challenge, or where a race ends. Works with the pointer switched off too.
+        public enum Aim { None, Challenge, Race }
+        public static Aim Choosing { get; private set; }
+        private static float chooseUntil;
+        private Aim shownAim;
+
+        public static void Choose(Aim what)
+        {
+            Choosing = what;
+            chooseUntil = Time.time + 22;
+        }
+
         // A hand that closed in this frame, for taking a fetched item.
         public object Grip { get; private set; }
         // While the pet offers an item, closing a hand takes it and never sends the pet away.
@@ -56,8 +68,10 @@ namespace PetModATT.Client
         public Goal? Tick(Component player, bool petOut)
         {
             Grip = null;
+            if (Choosing != Aim.None && Time.time > chooseUntil) Choosing = Aim.None;
             if (!player || !petOut)
             {
+                Choosing = Aim.None;
                 clickArm = -1;
                 Show(false);
                 return null;
@@ -85,7 +99,7 @@ namespace PetModATT.Client
                 arm.WasHard = hard;
                 if (newClick || newHard) Grip = arm.Interactor;
                 // Only the right hand points, and only roughly where the player looks.
-                if (!On || Paused || i != Right || QuestGame.IsHolding(arm.Interactor)) continue;
+                if (!On && Choosing == Aim.None || Paused || i != Right || QuestGame.IsHolding(arm.Interactor)) continue;
                 arm.Origin = Direction(arm);
                 if (Vector3.Dot(arm.Direction, view) < .2f) continue;
                 active = i;
@@ -244,8 +258,9 @@ namespace PetModATT.Client
                 playersAt = Time.time + 1.5f;
             }
             // Items: in a slot, or loose. Slots are often sensor areas, so look at those too.
-            var item = solid ? ItemOf(hit.transform) : null;
-            if (!item || !QuestGame.Slot(item))
+            bool items = Choosing == Aim.None;
+            var item = solid && items ? ItemOf(hit.transform) : null;
+            if (items && (!item || !QuestGame.Slot(item)))
             {
                 var at = from;
                 float left = Mathf.Min(reach + .25f, Range);
@@ -261,7 +276,7 @@ namespace PetModATT.Client
                     at = area.point + direction * .02f;
                 }
             }
-            if (!item && !noSphere)
+            if (items && !item && !noSphere)
                 try
                 {
                     if (Physics.SphereCast(from, .16f, direction, out var near, reach, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Collide)) item = ItemOf(near.collider.transform);
@@ -274,7 +289,8 @@ namespace PetModATT.Client
             Vector3 chest = default;
             foreach (var player in players)
             {
-                if (!player) continue;
+                // A finish line is a place, never a person.
+                if (!player || Choosing == Aim.Race) continue;
                 var head = QuestGame.Head(player);
                 if (!head) continue;
                 var middle = Vector3.Lerp(QuestGame.Feet(player), head.position, .7f);
@@ -344,6 +360,14 @@ namespace PetModATT.Client
                 if (!root) Build();
                 Show(true);
                 root.SetActive(true);
+                if (shownAim != Choosing)
+                {
+                    // Red to challenge, gold to race, blue for everything else.
+                    shownAim = Choosing;
+                    var paint = PetBody.Tone(shownAim == Aim.Challenge ? new Color(1f, .22f, .20f) : shownAim == Aim.Race ? new Color(1f, .72f, .12f) : new Color(.16f, .55f, 1f));
+                    foreach (var dot in dots) dot.GetComponent<MeshRenderer>().sharedMaterial = paint;
+                    end.GetComponent<MeshRenderer>().sharedMaterial = paint;
+                }
                 var path = target.Point - from;
                 float length = path.magnitude, flow = Time.time * 1.4f % 1;
                 for (int i = 0; i < Dots; i++)

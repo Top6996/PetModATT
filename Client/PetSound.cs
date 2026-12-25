@@ -50,11 +50,18 @@ namespace PetModATT.Client
         private static ISoundOutput output;
         private static Task<string> files;
         private static bool started, announced;
-        private static string waiting;
-        private static float gain, rate;
-        private static int pet;
+        private struct Order
+        {
+            public string Sound;
+            public float Gain, Rate;
+            public int Pet;
+        }
+
+        // Several sounds can start in the same moment: a voice, a blow, and a blast.
+        private const int Longest = 8;
+        private static readonly List<Order> Waiting = new();
         private static readonly Dictionary<int, SoundPlace> Places = new();
-        private static string last;
+        private static Order? last;
         private static long lastAt, nextPlace;
         private static int retries;
         private static long nextAttempt;
@@ -121,14 +128,12 @@ namespace PetModATT.Client
 
         public static void Play(int source, string sound, float volume = 1, float pitch = 1)
         {
-            // Two pets speaking in the same moment: play the first one now.
-            if (waiting != null && source != pet) Poll();
-            pet = source;
-            waiting = sound;
-            gain = Math.Clamp(volume, 0, 1.5f);
-            rate = Math.Clamp(pitch, .5f, 2);
+            // One source says one thing at a time. When it gets too much, the oldest effect is left out, never a voice.
+            Waiting.RemoveAll(x => x.Pet == source && source > -10);
+            if (Waiting.Count >= Longest) Waiting.RemoveAt(Math.Max(0, Waiting.FindIndex(x => x.Pet <= -10)));
+            Waiting.Add(new Order { Sound = sound, Gain = Math.Clamp(volume, 0, 1.5f), Rate = Math.Clamp(pitch, .5f, 2), Pet = source });
             retries = 16;
-            nextAttempt = 0;
+            if (Waiting.Count == 1) nextAttempt = 0;
         }
 
         // A pet's position as heard from the player's head.
@@ -142,11 +147,11 @@ namespace PetModATT.Client
             if (output?.Failure != null)
             {
                 // Repeat the sound that was lost. Decide before the backup loads, which can take a while.
-                bool repeat = waiting == null && Environment.TickCount64 - lastAt < 1500;
+                bool repeat = Waiting.Count == 0 && Environment.TickCount64 - lastAt < 1500;
                 NextOutput(output.Failure);
-                if (repeat) waiting = last;
+                if (repeat && last is { } lost) Waiting.Add(lost);
             }
-            if (output != null && waiting == null && Environment.TickCount64 >= nextPlace && Environment.TickCount64 - lastAt < 12000)
+            if (output != null && Environment.TickCount64 >= nextPlace && Environment.TickCount64 - lastAt < 12000)
             {
                 nextPlace = Environment.TickCount64 + 30;
                 try
@@ -155,22 +160,29 @@ namespace PetModATT.Client
                 }
                 catch (Exception error) { NextOutput(error); }
             }
-            if (waiting == null || output == null || Environment.TickCount64 < nextAttempt) return;
+            if (Waiting.Count == 0 || output == null || Environment.TickCount64 < nextAttempt) return;
             try
             {
-                if (output.Play(waiting, gain, rate, pet, PlaceOf(pet)))
+                while (Waiting.Count > 0)
                 {
-                    if (!announced) MelonLogger.Msg($"Pet Mod ATT | {output.Name} is playing {waiting}.");
-                    announced = true;
-                    last = waiting;
-                    lastAt = Environment.TickCount64;
-                    waiting = null;
-                }
-                else if (--retries > 0) nextAttempt = Environment.TickCount64 + 125;
-                else
-                {
-                    retries = 16;
-                    NextOutput(new InvalidOperationException("playback was refused 16 times."));
+                    var order = Waiting[0];
+                    if (output.Play(order.Sound, order.Gain, order.Rate, order.Pet, PlaceOf(order.Pet)))
+                    {
+                        if (!announced) MelonLogger.Msg($"Pet Mod ATT | {output.Name} is playing {order.Sound}.");
+                        announced = true;
+                        last = order;
+                        lastAt = Environment.TickCount64;
+                        retries = 16;
+                        Waiting.RemoveAt(0);
+                        continue;
+                    }
+                    if (--retries > 0) nextAttempt = Environment.TickCount64 + 125;
+                    else
+                    {
+                        retries = 16;
+                        NextOutput(new InvalidOperationException("playback was refused 16 times."));
+                    }
+                    return;
                 }
             }
             catch (Exception error) { NextOutput(error); }
@@ -178,14 +190,14 @@ namespace PetModATT.Client
 
         public static void Stop()
         {
-            waiting = null;
+            Waiting.Clear();
             try { output?.Stop(); }
             catch (Exception error) { NextOutput(error); }
         }
 
         public static void Release()
         {
-            waiting = null;
+            Waiting.Clear();
             Outputs.Clear();
             Close();
         }

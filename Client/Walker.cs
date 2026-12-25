@@ -104,6 +104,26 @@ namespace PetModATT.Client
             hopHeight = rise > 0 ? .07f + rise * .22f : .10f;
         }
 
+        // The place itself, or the last free one before a wall as seen from the middle.
+        public void Keep(Vector3 middle, ref Vector3 place, float room)
+        {
+            var way = place - middle;
+            way.y = 0;
+            float far = way.magnitude;
+            if (far < .05f) return;
+            way /= far;
+            if (!Ray(middle + Vector3.up * .55f, way, far + room, out var wall) || wall.normal.y > .6f) return;
+            float free = Mathf.Max(0, wall.distance - room);
+            if (free < far) place = new Vector3(middle.x + way.x * free, place.y, middle.z + way.z * free);
+        }
+
+        // The ground below a place, close to a known height.
+        public float Under(Vector3 place, float around)
+        {
+            place.y = around;
+            return Floor(place, 1.3f, 2.2f, out var ground) ? ground.y : around;
+        }
+
         // Remembers where the player walked.
         public void Remember(Vector3 feet)
         {

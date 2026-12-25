@@ -18,6 +18,9 @@ namespace PetModATT.Client
         private static string file;
         private static bool changed, warned;
         private static float nextSave;
+        // One save at a time, and never an older one last.
+        private static readonly object Gate = new();
+        private static int saves, written;
 
         private readonly Dictionary<string, float> numbers = new();
 
@@ -69,6 +72,10 @@ namespace PetModATT.Client
                 return level;
             }
         }
+
+        public const int Highest = 10;
+        // Points still missing for the next level.
+        public int Missing => Level >= Steps.Length ? 0 : (int)Math.Ceiling(Steps[Level] - this["bond"]);
 
         // Returns true when the friendship reaches a new level.
         public bool Bond(float amount)
@@ -137,14 +144,21 @@ namespace PetModATT.Client
                 foreach (var pair in pet.Value.numbers) lines.Add(pet.Key + "\t" + pair.Key.Replace('\t', ' ') + "\t" + pair.Value.ToString("R", CultureInfo.InvariantCulture));
             }
             string path = file;
+            int number = ++saves;
             var work = Task.Run(() =>
             {
                 try
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    // Write next to the old file first, so a crash can never destroy the memory.
-                    File.WriteAllLines(path + ".new", lines);
-                    File.Move(path + ".new", path, true);
+                    lock (Gate)
+                    {
+                        // Something newer is already on its way.
+                        if (number < written) return;
+                        written = number;
+                        Directory.CreateDirectory(Path.GetDirectoryName(path));
+                        // Write next to the old file first, so a crash can never destroy the memory.
+                        File.WriteAllLines(path + ".new", lines);
+                        File.Move(path + ".new", path, true);
+                    }
                 }
                 catch (Exception error)
                 {

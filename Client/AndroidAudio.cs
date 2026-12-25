@@ -84,7 +84,12 @@ namespace PetModATT.Client
             lock (voices)
             {
                 positions[pet] = place;
-                if (voices.Count >= 4) voices.RemoveAt(0);
+                if (voices.Count >= 10)
+                {
+                    // Leave out the oldest effect first. Voices are heard to the end.
+                    int oldest = voices.FindIndex(x => x.Pet <= -10);
+                    voices.RemoveAt(Math.Max(0, oldest));
+                }
                 voices.Add(new Voice { Samples = samples, Gain = gain, Rate = rate, Pet = pet });
                 if (worker != null) return true;
                 worker = new Thread(Work) { IsBackground = true, Name = "Pet sound" };

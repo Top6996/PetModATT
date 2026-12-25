@@ -26,7 +26,7 @@ namespace PetModATT.Client
 
         private static readonly Pet[] Pets = new Pet[PetKind.All.Length];
         private static readonly Material[] Coats = new Material[PetKind.All.Length];
-        private static readonly string[] Extras = { "bone", "pets", "tricks", "sit", "spin", "flip", "dance", "special", "show", "send", "ride", "size", "guard", "yes", "no", "fuse", "play", "fly", "battle", "home" };
+        private static readonly string[] Extras = { "bone", "pets", "tricks", "sit", "spin", "flip", "dance", "special", "show", "send", "ride", "size", "guard", "yes", "no", "fuse", "play", "fly", "battle", "home", "wild", "challenge", "boss", "race", "look", "color", "egg", "level" };
         private static readonly Dictionary<string, Orb> Orbs = new();
         private static readonly Dictionary<string, Material> ExtraCoats = new();
         private static readonly Dictionary<string, Task<(PetData, PetPicture)>> Files = new();
@@ -51,7 +51,16 @@ namespace PetModATT.Client
                 Outfit.Preload();
                 House.Preload();
                 Pet.GlowSkin = kind => Files[PetKind.All[kind].File + "-glow"].GetAwaiter().GetResult().Item1;
+                Pet.CoatOf = CoatOf;
+                Pet.Prepare = (kind, color) => Rare.Prepare(kind, color, Files[PetKind.All[kind].File].GetAwaiter().GetResult().Item2);
                 Arena.Make = Homes.Make = MakePet;
+                Egg.Statue = (kind, color) =>
+                {
+                    var statue = PetBody.Icon("Pet statue", Files[PetKind.All[kind].File + "-icon"].GetAwaiter().GetResult().Item1, CoatOf(kind, color));
+                    statue.transform.GetChild(0).localScale = Vector3.one * .3f;
+                    return statue;
+                };
+                Egg.Hatched = Hatched;
                 Memory.Open(System.IO.Path.Combine(MelonLoader.Utils.MelonEnvironment.UserDataDirectory, "PetModATT"));
                 Pointer.On = Memory.Setting("pointer", "off") == "on";
                 lastPet = Math.Clamp(int.TryParse(Memory.Setting("last pet", "0"), out int before) ? before : 0, 0, PetKind.All.Length - 1);
@@ -65,6 +74,8 @@ namespace PetModATT.Client
                 Hook(template, "get_IsActive", nameof(OrbActive));
                 Hook(menu, "InitializeControllerExtension", nameof(AddBone), true);
                 Hook(menu, "Activate", nameof(AddBone));
+                try { Hook(nesting, "MarkSelected", nameof(Spread), true); }
+                catch (Exception error) { LoggerInstance.Warning("Orbs keep the game's own spacing: " + error.Message); }
                 try
                 {
                     Hook(QuestGame.MenuType("QuickAccessMenuBubble"), "UpdateContent", nameof(FitIcon), true);
@@ -171,6 +182,9 @@ namespace PetModATT.Client
             return Coats[kind];
         }
 
+        // The normal picture, or a rare one.
+        private static Material CoatOf(int kind, int color) => color <= 0 ? CoatOf(kind) : Rare.Coat(kind, color, Files[PetKind.All[kind].File].GetAwaiter().GetResult().Item2);
+
         private static Pet MakePet(int kind) => new(PetKind.All[kind], Files[PetKind.All[kind].File].GetAwaiter().GetResult().Item1, CoatOf(kind),
             PetKind.All[kind].File == "dragon" ? Files["dragon-glow"].GetAwaiter().GetResult().Item1 : null);
 
@@ -232,39 +246,57 @@ namespace PetModATT.Client
                 Button("special", "Special Move", ExtraCoat("special"), _ => Trick(Pet.Special)),
                 Button("show", "Show Off", ExtraCoat("show"), _ => Trick(Pet.ShowOff))
             };
+            var fight = new List<Orb>
+            {
+                Button("wild", "Wild Battle", ExtraCoat("wild"), _ => WildBattle(), () => Arena.Busy(current)),
+                Button("challenge", "Challenge Player", ExtraCoat("challenge"), _ => Aim(Pointer.Aim.Challenge), () => Pointer.Choosing == Pointer.Aim.Challenge || Arena.Asking),
+                Button("boss", "Giant Boss", ExtraCoat("boss"), _ => CallGiant(), () => Arena.GiantHere),
+                Button("race", "Pet Race", ExtraCoat("race"), _ => Aim(Pointer.Aim.Race), () => Pointer.Choosing == Pointer.Aim.Race || Arena.Racing > 0)
+            };
             var play = new List<Orb>
             {
                 Button("fly", "Fly", ExtraCoat("fly"), _ => ToggleFlight(), () => flight.Active),
-                Button("battle", "Battle", ExtraCoat("battle"), _ => StartBattle(), () => Arena.Busy(current)),
                 Button("home", "Pet House", ExtraCoat("home"), _ => Homes.Toggle(), () => Homes.Placed),
                 Button("ride", "Shoulder Ride", ExtraCoat("ride"), _ => Mine().Ride(), () => current != null && current.Riding),
-                Button("guard", "Guard Here", ExtraCoat("guard"), _ => ToggleGuard(), () => current != null && current.Guarding)
+                Button("guard", "Guard Here", ExtraCoat("guard"), _ => ToggleGuard(), () => current != null && current.Guarding),
+                Button("send", "Pointer On/Off", ExtraCoat("send"), _ => TogglePointer(), () => Pointer.On)
             };
-            var rest = new List<Orb>
+            var look = new List<Orb>
             {
-                Button("send", "Pointer On/Off", ExtraCoat("send"), _ => TogglePointer(), () => Pointer.On),
-                Button("size", "Change Size", ExtraCoat("size"), _ => Mine().NextSize())
+                Button("size", "Change Size", ExtraCoat("size"), _ => Mine().NextSize()),
+                Button("color", "Change Color", ExtraCoat("color"), _ => Mine().NextColor(), () => current != null && current.Color > 0),
+                Button("egg", "Egg", ExtraCoat("egg"), _ => Egg.Toggle(), () => Egg.Have && Egg.Out),
+                Button("level", "Level", ExtraCoat("level"), _ => Trick(Pet.ShowOff))
             };
             if (nestingFailed) return;
             try
             {
-                rest.Insert(0, Nest("pets", "Choose Pet", pets, controller));
-                rest.Insert(1, Nest("fuse", "Fuse", fusions, controller));
-                rest.Insert(2, Nest("tricks", "Tricks", tricks, controller));
-                rest.Insert(3, Nest("play", "Play", play, controller));
-                Nest("bone", "Pets", rest, controller);
+                var groups = new List<Orb>
+                {
+                    Nest("pets", "Choose Pet", pets, controller),
+                    Nest("fuse", "Fuse", fusions, controller),
+                    Nest("tricks", "Tricks", tricks, controller),
+                    Nest("battle", "Fight", fight, controller),
+                    Nest("play", "Play", play, controller),
+                    Nest("look", "My Pet", look, controller)
+                };
+                Nest("bone", "Pets", groups, controller);
             }
             catch (Exception error)
             {
                 // Still offer everything if the headset build cannot nest menus.
                 nestingFailed = true;
-                Orbs.Remove("tricks");
-                Orbs.Remove("fuse");
-                Orbs.Remove("play");
-                Orbs.Remove("pets");
-                Orbs.Remove("bone");
+                foreach (string group in new[] { "pets", "fuse", "tricks", "battle", "play", "look", "bone" }) Orbs.Remove(group);
                 MelonLogger.Warning("Pet Mod ATT | Showing pets directly on the wheel: " + error.GetBaseException());
             }
+        }
+
+        // The game has just opened one of the groups. Give the orbs room.
+        private static void Spread(object __instance, object __0)
+        {
+            var orb = Find(__instance);
+            if (orb == null || __0 == null) return;
+            Wheel.Opened(__instance, __0, Orbs.TryGetValue("bone", out var bone) && bone == orb);
         }
 
         private static Orb Nest(string key, string title, List<Orb> inside, object controller)
@@ -428,10 +460,47 @@ namespace PetModATT.Client
             }
         }
 
-        private static void StartBattle()
+        // Fights and races need both feet on the ground.
+        private static bool Grounded()
         {
-            if (flight.Active) flight.Land();
-            else Arena.Begin(Mine());
+            if (!flight.Active) return true;
+            flight.Land();
+            return false;
+        }
+
+        private static void WildBattle()
+        {
+            Pointer.Choose(Pointer.Aim.None);
+            if (Grounded()) Arena.Spar(Mine());
+        }
+
+        private static void CallGiant()
+        {
+            Pointer.Choose(Pointer.Aim.None);
+            if (Grounded()) Arena.CallGiant(Mine());
+        }
+
+        // Shows red or gold orbs out of the finger. The next click decides.
+        private static void Aim(Pointer.Aim what)
+        {
+            if (!Grounded() || Arena.Stop(Mine()) || Arena.Asking) return;
+            if (Pointer.Choosing == what)
+            {
+                Pointer.Choose(Pointer.Aim.None);
+                Sign.Hide();
+                return;
+            }
+            Pointer.Choose(what);
+            Sign.Tell(what == Pointer.Aim.Challenge ? Sign.Text.PointPlayer : Sign.Text.PointFinish, 6);
+        }
+
+        private static void Hatched(int kind, int color)
+        {
+            if (current == null || current.Kind != kind || color <= 0) return;
+            Memory.Of(PetKind.All[kind].File)[Rare.Key(color)] = 1;
+            Memory.Of(PetKind.All[kind].File)["color"] = color;
+            current.Wear(color);
+            Share.Tell(current.Note(false));
         }
 
         private static void ToggleGuard()
@@ -441,9 +510,25 @@ namespace PetModATT.Client
             else pet.Guard();
         }
 
+        private static void Title(string key, string title)
+        {
+            if (!Orbs.TryGetValue(key, out var orb) || !orb.Alive) return;
+            var action = Wrap(orb);
+            QuestGame.Property(action, "displayName").SetValue(action, title);
+        }
+
         // The wheel shows how good the friendship is.
         private static void ShowTitles()
         {
+            int kind = current != null ? current.Kind : lastPet;
+            var memory = Memory.Of(PetKind.All[kind].File);
+            // Titles longer than 24 letters are cut off by the game.
+            Title("level", memory.Missing > 0 ? $"Lv {memory.Level}, {memory.Missing} more to go" : $"Lv {memory.Level}, the highest");
+            int next = Rare.Next(PetKind.All[kind].File, current != null ? current.Color : (int)memory["color"]);
+            bool any = false;
+            for (int i = 1; i < Rare.Count; i++) any |= Rare.Has(PetKind.All[kind].File, i);
+            Title("color", any ? "Color: " + Rare.Names[next] : "Hatch eggs for colors");
+            Title("egg", Egg.Title);
             for (int i = 0; i < Pets.Length; i++)
                 if (Orbs.TryGetValue(PetKind.All[i].File, out var orb) && orb.Alive)
                 {
@@ -478,6 +563,21 @@ namespace PetModATT.Client
                 if (pointer.Grip != null && current.Take(pointer.Grip)) return;
                 if (goal is { } target)
                 {
+                    var aim = Pointer.Choosing;
+                    if (aim == Pointer.Aim.Challenge)
+                    {
+                        // Missed? Then the red orbs stay for another try.
+                        if (!target.Player) return;
+                        Pointer.Choose(Pointer.Aim.None);
+                        Arena.Challenge(current, target.Player);
+                        return;
+                    }
+                    if (aim == Pointer.Aim.Race)
+                    {
+                        if (Arena.StartRace(current, target.Point)) Pointer.Choose(Pointer.Aim.None);
+                        return;
+                    }
+                    if (Arena.Busy(current)) return;
                     if (target.Player) current.Visit(target.Player);
                     else if (target.Wearer) current.Ask(target.Item, target.Wearer);
                     else if (target.Item) current.Fetch(target.Item);
@@ -498,6 +598,7 @@ namespace PetModATT.Client
             PetSound.Poll();
             Memory.Tick(Time.time);
             Footprints.Tick();
+            Wheel.Tick();
             try { BuildAhead(); }
             catch (Exception error)
             {
@@ -513,7 +614,11 @@ namespace PetModATT.Client
                 if (!houseWarning) MelonLogger.Warning("Pet Mod ATT | Pet house problem: " + error.GetBaseException().Message);
                 houseWarning = true;
             }
+            Egg.Favourite = current != null ? current.Kind : lastPet;
             Arena.Tick(current);
+            Egg.Tick();
+            Sparks.Tick();
+            Sign.Tick();
             if (current == null) return;
             try
             {
@@ -540,6 +645,9 @@ namespace PetModATT.Client
             flight.End();
             Arena.Release();
             Homes.Release();
+            Egg.Release();
+            Sign.Release();
+            Sparks.Clear();
             Dismiss();
             foreach (var pet in Pets) pet?.Destroy();
             Memory.Save(true);

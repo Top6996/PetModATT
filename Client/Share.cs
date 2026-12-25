@@ -10,10 +10,12 @@ namespace PetModATT.Client
     // What a friend's game needs to show the same pet. Kept as one short line of text.
     internal struct PetNote
     {
-        public const string Tag = "PM4", AnswerTag = "PM4A";
+        public const string Tag = "PM5", AnswerTag = "PM5A";
         public int Kind, Size, Trick, Outfit;
         // The second pet of a fusion, or -1.
         public int Fusion;
+        // A rare colour, and how close the friendship is.
+        public int Color, Level;
         // 0 on foot, 1 on the shoulder, 2 carrying the player.
         public int Riding;
         public Errand Errand;
@@ -22,7 +24,7 @@ namespace PetModATT.Client
 
         public string Write()
         {
-            string line = $"{Tag}|{Kind}|{Size}|{Riding}|{(int)Errand}|{Trick}|{Outfit}|{Fusion}";
+            string line = $"{Tag}|{Kind}|{Size}|{Riding}|{(int)Errand}|{Trick}|{Outfit}|{Fusion}|{Color}|{Level}";
             if (Errand is Errand.Visit or Errand.Ask) line += "|" + Player;
             if (Errand == Errand.Ask) line += FormattableString.Invariant($"|{Point.x:F2}|{Point.y:F2}|{Point.z:F2}");
             else if (Errand is Errand.Go or Errand.Guard or Errand.Fetch or Errand.Bring) line += FormattableString.Invariant($"|{Point.x:F2}|{Point.y:F2}|{Point.z:F2}");
@@ -35,9 +37,9 @@ namespace PetModATT.Client
             note = default;
             if (line == null || line.Length > 96) return false;
             var part = line.Split('|');
-            if (part.Length < 8 || part[0] != Tag) return false;
-            var n = new int[7];
-            for (int i = 0; i < 7; i++)
+            if (part.Length < 10 || part[0] != Tag) return false;
+            var n = new int[9];
+            for (int i = 0; i < 9; i++)
                 if (!int.TryParse(part[i + 1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out n[i])) return false;
             if (n[0] < -1 || n[0] >= PetKind.All.Length || n[1] < 0 || n[1] >= Pet.Sizes.Length || n[2] < 0 || n[2] > 2 || n[3] < 0 || n[3] > (int)Errand.Guard || n[4] < 0 || n[4] > Pet.LastTrick) return false;
             note.Kind = n[0];
@@ -49,13 +51,16 @@ namespace PetModATT.Client
             note.Outfit = n[5];
             if (n[6] < -1 || n[6] >= PetKind.All.Length || n[6] >= 0 && n[6] == n[0]) return false;
             note.Fusion = n[6];
-            if (note.Errand == Errand.Visit) return part.Length == 9 && long.TryParse(part[8], NumberStyles.None, CultureInfo.InvariantCulture, out note.Player);
-            if (note.Errand == Errand.None) return part.Length == 8;
-            int first = 8;
+            if (n[7] < 0 || n[7] >= Rare.Count || n[8] < 0 || n[8] > Memory.Highest) return false;
+            note.Color = n[7];
+            note.Level = n[8];
+            if (note.Errand == Errand.Visit) return part.Length == 11 && long.TryParse(part[10], NumberStyles.None, CultureInfo.InvariantCulture, out note.Player);
+            if (note.Errand == Errand.None) return part.Length == 10;
+            int first = 10;
             if (note.Errand == Errand.Ask)
             {
-                if (part.Length != 12 || !long.TryParse(part[8], NumberStyles.None, CultureInfo.InvariantCulture, out note.Player)) return false;
-                first = 9;
+                if (part.Length != 14 || !long.TryParse(part[10], NumberStyles.None, CultureInfo.InvariantCulture, out note.Player)) return false;
+                first = 11;
             }
             if (part.Length != first + 3) return false;
             var p = new float[3];
@@ -113,10 +118,10 @@ namespace PetModATT.Client
         }
 
         // Yes and no orbs in front of the player. False if another question is still open.
-        public static bool AskPlayer(long asker, string icon, Action<bool> answered)
+        public static bool AskPlayer(long asker, string icon, Sign.Text text, Action<bool> answered)
         {
             if (question != null || MakeOrb == null) return false;
-            question = new Question(asker, null, MakeOrb("yes"), MakeOrb("no"), MakeOrb(icon));
+            question = new Question(asker, null, MakeOrb("yes"), MakeOrb("no"), MakeOrb(icon), text);
             onAnswer = answered;
             return true;
         }

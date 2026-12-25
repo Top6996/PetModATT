@@ -17,7 +17,7 @@ namespace PetModATT.Client
         private readonly bool hasItem;
         public readonly long Asker;
 
-        public Question(long asker, Component wanted, GameObject yesOrb, GameObject noOrb, GameObject about = null)
+        public Question(long asker, Component wanted, GameObject yesOrb, GameObject noOrb, GameObject about = null, Sign.Text? text = null)
         {
             Asker = asker;
             item = wanted;
@@ -36,6 +36,13 @@ namespace PetModATT.Client
             }
             Follow(true);
             hasItem = item;
+            if (text is { } words)
+            {
+                var sign = Sign.Make(words, Color.white);
+                sign.transform.SetParent(root.transform, false);
+                sign.transform.localPosition = new Vector3(0, .26f, 0);
+                sign.transform.localScale = Vector3.one * .055f;
+            }
             if (hasItem) picture.Begin(item, root.transform, new Vector3(0, .13f, 0), .2f, true);
             if (!about) return;
             about.transform.SetParent(root.transform, false);

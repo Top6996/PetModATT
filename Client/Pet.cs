@@ -49,7 +49,7 @@ namespace PetModATT.Client
         private const float StepInterval = 1f / 36f;
         private const float SleepAfter = 10;
         // Extra tricks that build on existing clips.
-        public const int ShowOff = 15, Special = 16, LastTrick = Special;
+        public const int ShowOff = 15, Special = 16, HighFive = 17, LastTrick = HighFive;
         public static readonly float[] Sizes = { 1, 1.7f, .55f };
         private static int serial;
 
@@ -64,6 +64,21 @@ namespace PetModATT.Client
         private bool mounted, restSleeps;
         private Vector3 enemy;
         private float lastHeight, shownAt;
+        // Fights, races, entrances and high fives decide every step through an act.
+        private Act act;
+        private Vector3 stageCenter, stageShift;
+        private float actedAt = -9, stageAt, floorY, runSpeed, enterAt, enterSince, grown;
+        private bool staged, ran;
+        private string greeting;
+        private int noteLevel = 1, color, wantedColor;
+        private readonly Aura aura;
+        private Transform fiveHand;
+        private string fiveSide;
+        private Vector3 fiveFrom, fiveSpot, palmLast;
+        private float fiveAt = -9, fiveNext, raisedFor, fiveHeight, fiveStart;
+        private bool fist;
+        // Water and what is left of it.
+        private float wetAt, wetness, stepSplash, shakeAt = -9, shakeDrop;
         private PetNote? late;
         private readonly Memory memory;
         private readonly Senses senses;
@@ -106,9 +121,17 @@ namespace PetModATT.Client
         public bool Busy => errand != Errand.None;
         // Told whenever friends should hear about a change.
         public Action<PetNote> Changed;
-        private float Scale => Sizes[size];
-        public int Level => memory.Level;
-        public string Title => $"{Fusion.Name(index, fused) ?? kind.Name}  Lv {memory.Level}";
+        private float Scale => grown > 0 ? grown : Sizes[size];
+        public int Level => Remote ? noteLevel : memory.Level;
+        public string Title => $"{(color > 0 ? Rare.Names[color] + " " : "")}{Fusion.Name(index, fused) ?? kind.Name}  Lv {Level}";
+        public int Color => wantedColor;
+        public Transform Body => body;
+        public bool Entering => enterAt > 0;
+        // Room it takes up, from the middle to the side.
+        public float Wide => kind.TouchRadius * 1.1f * Scale;
+        public static Func<int, int, Material> CoatOf;
+        // Starts painting a rare colour ahead of time.
+        public static Action<int, int> Prepare;
         public int Kind => index;
         public int Fused => fused;
         public bool Mounted => mounted;
@@ -148,6 +171,8 @@ namespace PetModATT.Client
             effects = new Effects(kind.Show, body);
             try { shadow = PetBody.Shadow(body, kind.ShadowWidth, kind.ShadowLength); }
             catch (Exception error) { MelonLogger.Warning("Pet Mod ATT | No ground shadow: " + error.GetBaseException().Message); }
+            try { aura = new Aura(index, body); }
+            catch (Exception error) { MelonLogger.Warning("Pet Mod ATT | No friendship glow: " + error.GetBaseException().Message); }
 
             var lamp = new GameObject("Glow");
             lamp.transform.SetParent(body, false);
@@ -160,8 +185,31 @@ namespace PetModATT.Client
             glow.shadows = LightShadows.None;
         }
 
+        // A pet that belongs to nobody appears at a place of its own.
+        public void ShowAt(Component player, Vector3 place, Vector3 facing, int level)
+        {
+            Show(player);
+            noteLevel = level;
+            position = previous = destination = lastPrint = place;
+            heading = previousHeading = Quaternion.LookRotation(facing.sqrMagnitude > .001f ? facing : Vector3.forward);
+            walker.Place(place);
+            body.position = place;
+            body.rotation = heading;
+            floorY = place.y;
+            act.At = place;
+            act.Facing = facing;
+        }
+
+        // A giant.
+        public void Grow(float scale)
+        {
+            grown = scale;
+            Resize();
+        }
+
         public void Show(Component player)
         {
+            if (staged) Unstage();
             owner = player;
             visitor = null;
             leftPalm = rightPalm = null;
@@ -202,7 +250,20 @@ namespace PetModATT.Client
             scaredUntil = moreAt = comeUntil = 0;
             sameFetches = chain = 0;
             minuteAt = Time.time + 60;
+            // Out of sight until its entrance begins.
+            enterAt = Time.time;
+            enterSince = 0;
+            enterHome = null;
+            greeting = null;
+            staged = ran = false;
+            fiveAt = -9;
+            fiveNext = Time.time + 3;
+            raisedFor = wetness = 0;
+            shakeAt = -9;
+            floorY = position.y;
+            act = new Act { At = position, Facing = -facing, Hidden = true };
             if (Remote) return;
+            Wear((int)memory["color"]);
             // Still fused from last time.
             int partner = (int)memory["fusion"] - 1;
             if (partner != fused && partner < PetKind.All.Length) Fuse(partner < 0 ? fused : partner, false);
@@ -212,8 +273,8 @@ namespace PetModATT.Client
             memory["summons"]++;
             memory["last seen"] = Memory.Today;
             if (memory["first seen"] == 0) memory["first seen"] = Memory.Today;
-            Say(away > .5f ? "back" : Random.value < .35f ? "outfit" : "hello", 1, true);
-            nextHello = Time.time + 1.5f;
+            greeting = away > .5f ? "back" : Random.value < .35f ? "outfit" : "hello";
+            nextHello = Time.time + 3;
             Tell();
         }
 
@@ -248,6 +309,34 @@ namespace PetModATT.Client
         {
             value.y = 0;
             return value;
+        }
+
+        // A rare colour from an egg. It changes as soon as the picture is ready.
+        public void Wear(int tone)
+        {
+            wantedColor = Mathf.Clamp(tone, 0, Rare.Count - 1);
+            if (!Remote && !Rare.Has(kind.File, wantedColor)) wantedColor = 0;
+            if (wantedColor > 0) Prepare?.Invoke(index, wantedColor);
+            Repaint();
+        }
+
+        private void Repaint()
+        {
+            if (color == wantedColor || CoatOf == null || !Rare.Ready(index, wantedColor)) return;
+            color = wantedColor;
+            model.Paint(CoatOf(index, color));
+            model.TintGalaxy(Rare.Glow[color], color > 0);
+            aura?.Tint(color);
+        }
+
+        public void NextColor()
+        {
+            Wear(Rare.Next(kind.File, wantedColor));
+            memory["color"] = wantedColor;
+            effects.Alert();
+            Sparks.Burst(new Look("spark", Rare.Glow[wantedColor]), body.position + Vector3.up * Tall * .5f, 12, 1.4f, .7f, .14f);
+            Sparks.Sound("hatch", body.position, .4f, 1.4f);
+            Tell();
         }
 
         public void Dress(int seed) => outfit.Wear(seed, fit, data, model, Fusion.Blocked(fused));
@@ -311,12 +400,19 @@ namespace PetModATT.Client
         {
             if (mounted) Mount(false);
             if (riding) Ride();
+            float entering = enterAt;
             Finish();
             EndTrick();
             Wake();
+            enterAt = entering;
             errand = Errand.Fight;
             goal = spot;
             enemy = other;
+            stageCenter = (spot + other) / 2;
+            stageCenter.y = spot.y;
+            floorY = position.y;
+            runSpeed = 4;
+            ran = false;
         }
 
         public void LeaveFight()
@@ -332,36 +428,46 @@ namespace PetModATT.Client
 
         public bool Fighting => Alive && errand == Errand.Fight;
 
+        // One frame of a fight.
+        public void Perform(in Act next)
+        {
+            act = next;
+            actedAt = Time.time;
+        }
+
+        // One moment of a race: where to be, where to look, how fast.
+        public void Run(Vector3 to, Vector3 look, float speed, bool there = false)
+        {
+            goal = to;
+            enemy = look;
+            runSpeed = speed;
+            ran = !there;
+        }
+
         public void Shout(string about) => Say(about, 1, true);
 
         public void Attack(bool special)
         {
-            StartClip(special ? PetAnimator.Spin : PetAnimator.EmoteA);
             if (special)
             {
                 effects.Alert();
                 partnerEffects?.Alert();
-                PetSound.Play(id, kind.ShowSound, .5f);
             }
             Say("attack", 1);
         }
 
-        public void Dodge() => StartClip(PetAnimator.Flip);
+        public void Light() => effects.Alert();
 
-        public void Struck(bool hard)
-        {
-            StartClip(PetAnimator.Bump);
-            Say("hit", hard ? 1 : .8f);
-        }
+        public void Struck(bool hard) => Say("hit", hard ? 1 : .8f);
 
-        public void Win()
+        public void Win(float friendship = 6)
         {
             PlayShow();
             StartClip(PetAnimator.Dance);
             Say("win", 1, true);
             if (Remote) return;
             memory["wins"]++;
-            Grow(6);
+            Grow_(friendship);
         }
 
         public void Lose()
@@ -371,10 +477,10 @@ namespace PetModATT.Client
             if (Remote) return;
             memory["losses"]++;
             // Trying hard counts too.
-            Grow(3);
+            Grow_(3);
         }
 
-        public Fighter Card => new() { Kind = index, Fusion = fused, Level = Mathf.Clamp(memory.Level, 1, 10), Outfit = outfit.Seed };
+        public Fighter Card => new() { Kind = index, Fusion = fused, Level = Mathf.Clamp(Level, 1, 10), Outfit = outfit.Seed, Color = wantedColor };
 
         // Lives at the pet house: sleeps in the bed or sits on the porch, and is glad about visitors.
         public void Rest(Vector3 spot, Quaternion facing, bool inBed)
@@ -406,7 +512,15 @@ namespace PetModATT.Client
             var delta = Flat(goal - position);
             float far = delta.magnitude;
             walker.Hover = Air > 0 ? .35f : 0;
-            var wish = far > .06f && trick == 0 ? delta / far * Mathf.Min(4, far * 5) : Vector3.zero;
+            // Something is in the way of a race: over it, so nobody is left behind.
+            if (ran && (walker.Stuck > .8f || far > 5))
+            {
+                position = previous = goal;
+                walker.Place(position);
+                Sparks.Burst(Palette.Smoke, position + Vector3.up * .2f, 4, .8f, .4f, .25f);
+                return;
+            }
+            var wish = far > .06f && (trick == 0 || ran) ? delta / far * Mathf.Min(runSpeed, far * 7) : Vector3.zero;
             walker.Position = position;
             walker.Move(wish, now, dt, goal.y, out var done);
             position = walker.Position;
@@ -419,7 +533,7 @@ namespace PetModATT.Client
         // The full state, so someone who just arrived understands it too.
         public PetNote Note(bool gone, int newTrick = 0) => new()
         {
-            Kind = gone ? -1 : Array.IndexOf(PetKind.All, kind), Size = size, Riding = mounted ? 2 : riding ? 1 : 0, Fusion = fused, Errand = errand is Errand.Fight or Errand.Rest ? Errand.None : errand, Trick = newTrick, Outfit = outfit.Seed,
+            Kind = gone ? -1 : Array.IndexOf(PetKind.All, kind), Size = size, Riding = mounted ? 2 : riding ? 1 : 0, Fusion = fused, Errand = errand is Errand.Fight or Errand.Rest ? Errand.None : errand, Trick = newTrick, Outfit = outfit.Seed, Color = wantedColor, Level = Mathf.Clamp(Level, 1, 10),
             Player = errand is Errand.Visit or Errand.Ask && visitor ? QuestGame.Id(visitor) : 0,
             Point = errand is Errand.Fetch or Errand.Bring or Errand.Ask && item ? item.transform.position : goal
         };
@@ -432,6 +546,10 @@ namespace PetModATT.Client
         // Copies what a friend's pet is doing.
         public void Follow(PetNote note)
         {
+            // A new level is celebrated with everyone who sees it.
+            if (note.Level > noteLevel && Time.time - shownAt > 4) PlayShow();
+            noteLevel = note.Level;
+            if (note.Color != wantedColor) Wear(note.Color);
             if (note.Fusion != fused) Fuse(note.Fusion < 0 ? fused : note.Fusion, Time.time - shownAt > 2);
             if (note.Outfit != outfit.Seed) Dress(note.Outfit);
             // The fight decides until it is over.
@@ -538,7 +656,7 @@ namespace PetModATT.Client
         private void Resize()
         {
             walker.Scale = Scale;
-            body.localScale = Vector3.one * (mounted ? MountSize[index] : riding ? .42f * Mathf.Min(Scale, 1.25f) : Scale);
+            body.localScale = Vector3.one * (grown > 0 ? grown : mounted ? MountSize[index] : riding ? .42f * Mathf.Min(Scale, 1.25f) : Scale);
         }
 
         public void Ride()
@@ -615,6 +733,8 @@ namespace PetModATT.Client
         // Ends any errand. The pet then has time to run home before it is brought back.
         private void Finish()
         {
+            enterAt = 0;
+            fiveAt = -9;
             carry.End();
             errand = Errand.None;
             offered = grabAt = 0;
@@ -631,8 +751,15 @@ namespace PetModATT.Client
             if (errand is Errand.Go or Errand.Fetch or Errand.Ask) Finish();
             EndTrick();
             Wake();
+            enterAt = 0;
+            if (clip == HighFive)
+            {
+                // Only friends' pets are told to do this. The own pet sees the raised hand itself.
+                if (Remote) Five(Raised(owner, out fiveSide), false);
+                return;
+            }
             Tell(clip);
-            if (!Remote) Grow(.4f);
+            if (!Remote) Grow_(.4f);
             if (clip == ShowOff)
             {
                 PlayShow();
@@ -656,22 +783,36 @@ namespace PetModATT.Client
                 memory.Liked(lastMove, .5f);
                 lastMove = -1;
             }
-            Grow(1.5f);
+            Grow_(1.5f);
         }
 
-        private void Grow(float amount)
+        // More friendship. Now and then that means a new level.
+        private void Grow_(float amount)
         {
             if (Remote || !memory.Bond(amount)) return;
             PlayShow();
             Say("level", 1, true);
+            Celebrate();
+            Egg.Earn(6);
             Changed?.Invoke(Note(false));
+        }
+
+        private void Celebrate()
+        {
+            var tone = Palette.Of(index);
+            var at = body.position;
+            for (int i = 0; i < 4; i++) Sparks.Add(i % 2 == 0 ? tone.Ring : Palette.Of(0).Ring, at + Vector3.up * (.04f + .22f * i), Vector3.up * .5f, .9f + .1f * i, .45f, 3, Sparks.Way.Flat);
+            Sparks.Confetti(at + Vector3.up * Tall * .6f, tone);
+            Sparks.Sound("win", at, .7f, 1.1f);
+            Sign.Above(memory.Level >= Memory.Highest ? Sign.Text.MaxLevel : Sign.Text.Level, new Color(1f, .9f, .35f), body, Tall + .3f, 3, .13f);
+            QuestGame.Buzz(.4f, .2f);
         }
 
         // Fetching the same kind of thing twice means the player collects it. Then the pet looks for more by itself.
         private void Delivered(Component pickup)
         {
             if (Remote) return;
-            Grow(2);
+            Grow_(2);
             string name = pickup ? Senses.Tidy(pickup.gameObject.name) : null;
             sameFetches = name != null && name == lastFetched ? sameFetches + 1 : 1;
             lastFetched = name;
@@ -842,10 +983,12 @@ namespace PetModATT.Client
                     previous = position = body.position;
                     previousHeading = heading = body.rotation;
                 }
+                else if (staged) previous = position;
                 else if (errand is Errand.Fight or Errand.Rest) Stand(now, dt);
                 else if (riding) Sit(now, dt);
                 else Simulate(now, dt);
-                if (errand is not (Errand.Fight or Errand.Rest) && !mounted) Moments(now);
+                if (staged && errand != Errand.Fight) { /* Busy with a high five or its entrance. */ }
+                else if (errand is not (Errand.Fight or Errand.Rest) && !mounted) Moments(now);
                 else if (pending.Count > 0 && now >= quietUntil)
                 {
                     string about = pending[0].About;
@@ -854,8 +997,13 @@ namespace PetModATT.Client
                 }
             }
             if (goneAt > 0) return true;
-            float blend = Mathf.Clamp01((now - lastStep) / StepInterval);
-            if (mounted)
+            float blend = Mathf.Clamp01((now - lastStep) / StepInterval), frame = Mathf.Min(now - lastFrame, .1f);
+            if (color != wantedColor) Repaint();
+            bool wasStaged = staged;
+            staged = Direct(now, frame);
+            if (wasStaged && !staged) Unstage();
+            if (staged) Stage(now, frame);
+            else if (mounted)
             {
                 // Under the player: turn into the flight, lean with climbs and dives.
                 var way = new Vector3(motion.VelocityX, 0, motion.VelocityZ);
@@ -881,37 +1029,47 @@ namespace PetModATT.Client
                 if (previousHeading != heading) body.rotation = Quaternion.Slerp(previousHeading, heading, blend);
             }
 
-            float frame = Mathf.Min(now - lastFrame, .1f);
             lastFrame = now;
-            if (trick > 0) TrickPose(now);
-            int clip = mounted ? 0 : walker.Hopping && !riding ? PetAnimator.Jump : riding && trick == 0 && now >= happyUntil ? PetAnimator.Sit : trick;
+            if (trick > 0 && !staged) TrickPose(now);
+            int clip = staged ? act.Clip > 0 ? act.Clip : errand == Errand.Fight && trick is PetAnimator.Dance or PetAnimator.Sit ? trick : 0 : mounted ? 0 : walker.Hopping && !riding ? PetAnimator.Jump : riding && trick == 0 && now >= happyUntil ? PetAnimator.Sit : trick;
             if (walker.Hopping) model.Animator.SetPhase(PetAnimator.Jump, Mathf.Min(walker.HopPhase, .98f));
             // A bigger pet takes longer steps.
-            model.Animator.Advance(frame, mounted ? .3f + motion.Speed * .28f : motion.PetSpeed / Scale * (Air > 0 && kind.Flies == 0 ? .4f : 1), now < happyUntil && !walker.Hopping, sleeping, clip);
+            if (staged) model.Animator.Advance(frame * act.Pace * Sparks.Rate, act.Running / Mathf.Max(.3f, Scale) * (Air > 0 && kind.Flies == 0 ? .4f : 1), false, false, clip);
+            else model.Animator.Advance(frame, mounted ? .3f + motion.Speed * .28f : motion.PetSpeed / Scale * (Air > 0 && kind.Flies == 0 ? .4f : 1), now < happyUntil && !walker.Hopping, sleeping, clip);
             var view = QuestGame.Head(QuestGame.Current).rotation;
             effects.Tick(view);
             partnerEffects?.Tick(view);
             fusion.Tick(now, mounted ? motion.Speed : motion.PetSpeed, mounted || Flying && walker.Altitude > .15f);
-            if (Air > 0 || memory.Level >= 5 && !Remote) effects.Trail(body.position + Vector3.up * kind.Middle * Scale, mounted ? motion.Speed : motion.PetSpeed, mounted ? 3 : Scale, view);
+            // Every friendship level makes the trail a little brighter.
+            if (Air > 0 || Level >= 5) effects.Trail(body.position + Vector3.up * kind.Middle * Scale, staged ? act.Hidden ? 0 : act.Running : mounted ? motion.Speed : motion.PetSpeed, (mounted ? 3 : Mathf.Min(Scale, 2)) * (Level >= 5 ? 1 + .09f * (Level - 4) : 1), view);
+            aura?.Tick(staged && act.Hidden || grown > 0 ? 0 : Level, senses.Night && !mounted && !(staged && act.Hidden), sleeping || riding || errand is Errand.Fight or Errand.Rest, kind.Middle, staged ? act.Lift : Air > 0 && !mounted ? walker.Altitude : 0, frame, view);
             outfit.Tick(motion.PetSpeed, frame);
             model.MoveGalaxy(now);
             // Shows and alarms light up the surroundings.
             glow.range = 2.6f + effects.Light;
             if (effects.Light > 0) glow.intensity = Mathf.Max(glow.intensity, effects.Light * .55f);
-            if (shadow && Air > 0 && !mounted)
+            if (staged && shadow)
+            {
+                shadow.enabled = !act.Hidden;
+                shadow.transform.localPosition = new Vector3(0, .012f - act.Lift / Mathf.Max(body.localScale.x, .1f), 0);
+                shadow.transform.localScale = new Vector3(kind.ShadowWidth, 1, kind.ShadowLength) * (1 - .55f * Mathf.Clamp01(act.Lift / 2));
+            }
+            else if (shadow && Air > 0 && !mounted)
             {
                 shadow.transform.localPosition = new Vector3(0, .012f - walker.Altitude / Mathf.Max(body.localScale.x, .1f), 0);
                 if (trick == 0) shadow.transform.localScale = new Vector3(kind.ShadowWidth, 1, kind.ShadowLength) * (1 - .35f * Mathf.Clamp01(walker.Altitude));
             }
             // Resting poses change slowly and need fewer updates.
-            if (mounted || motion.PetSpeed > .12f || trick > PetAnimator.Sit || walker.Hopping || now >= poseAt)
+            if (staged || mounted || motion.PetSpeed > .12f || trick > PetAnimator.Sit || walker.Hopping || now >= poseAt)
             {
                 model.Apply();
                 var watched = errand is Errand.Fetch or Errand.Ask && item ? item.transform.position : LookTarget(now);
-                float interest = sleeping || mounted || trick > PetAnimator.Sit || now < happyUntil ? 0 : motion.PetSpeed > .3f ? .35f : .85f;
+                float interest = staged ? .3f : sleeping || mounted || trick > PetAnimator.Sit || now < happyUntil ? 0 : motion.PetSpeed > .3f ? .35f : .85f;
                 if (riding) watched = body.position + QuestGame.Head(owner).forward * 5;
                 float since = Mathf.Min(now - posedAt, .1f);
+                if (staged && errand == Errand.Fight) watched = position + act.Facing * 3 + Vector3.up * .4f;
                 model.Look(watched, interest, since);
+                model.Live(watched, !sleeping && now >= happyUntil && clip != PetAnimator.Bump, sleeping, now, since);
                 if (kind.Hands)
                 {
                     // Reach out just before taking the item, then keep it in front where everyone can see it.
@@ -925,6 +1083,273 @@ namespace PetModATT.Client
             if (errand == Errand.Bring) carry.Tick(body, offered > 0 ? InFrontOf(owner) : null);
             Listen();
             return true;
+        }
+
+        // ---- the stage: someone else decides where the pet is and what it does
+        private bool Direct(float now, float frame)
+        {
+            if (enterAt > 0)
+            {
+                float before = enterSince, length = Entrance.Seconds(index);
+                enterSince = now - enterAt;
+                if (enterSince <= length && !mounted && !riding)
+                {
+                    var tone = color > 0 ? Palette.Of(fused >= 0 ? fused : index) : Palette.Of(index);
+                    enterHome ??= position;
+                    Entrance.Play(index, tone, before, enterSince, enterHome.Value, act.Facing, Scale, Air > 0 ? Air * Mathf.Lerp(1, Scale, .4f) : 0, Level >= Memory.Highest && grown <= 0, ref act);
+                    return true;
+                }
+                enterAt = 0;
+                enterHome = null;
+                if (greeting != null) Say(greeting, 1, true);
+                greeting = null;
+            }
+            if (errand == Errand.Fight) return now - actedAt < .12f;
+            return now - fiveAt < 2.2f && Jump(now);
+        }
+
+        private Vector3? enterHome;
+
+        private void Stage(float now, float frame)
+        {
+            var to = act.At;
+            to.y = floorY;
+            if (now >= stageAt || act.Jump)
+            {
+                stageAt = now + StepInterval;
+                walker.Owner = owner;
+                // Fights stay on this side of walls, and on the ground.
+                var wanted = to;
+                if (errand == Errand.Fight) walker.Keep(stageCenter, ref wanted, Mathf.Min(1, Scale) * .2f);
+                stageShift = wanted - to;
+                float under = walker.Under(wanted, stageCenter.y);
+                floorY = act.Jump ? under : Mathf.MoveTowards(floorY, under, 6 * StepInterval);
+            }
+            to += stageShift;
+            var ground = act.Jump ? to : Vector3.MoveTowards(new Vector3(position.x, 0, position.z), new Vector3(to.x, 0, to.z), 15 * Mathf.Max(1, Scale * .6f) * frame);
+            ground.y = floorY;
+            var before = position;
+            position = previous = ground;
+            body.position = ground + Vector3.up * act.Lift;
+            var facing = Flat(act.Facing);
+            if (facing.sqrMagnitude > .001f)
+            {
+                var turn = Quaternion.LookRotation(facing);
+                heading = previousHeading = act.Jump ? turn : Quaternion.RotateTowards(heading, turn, (grown > 0 ? 160 : 900) * frame);
+            }
+            body.rotation = heading;
+            // For the trail, the ears and the tail.
+            if (frame > 0) motion.Moved((ground.x - before.x) / frame, (ground.z - before.z) / frame, frame);
+            var middle = Vector3.up * kind.Middle;
+            var spin = Quaternion.Euler(act.Pitch, act.Spin, act.Roll);
+            var shape = new Vector3(1 + act.Squash * .5f, 1 - act.Squash, 1 + act.Squash * .5f);
+            pivot.localRotation = spin;
+            pivot.localScale = shape;
+            // Squashing keeps the feet on the ground, turning happens around the middle.
+            pivot.localPosition = Vector3.up * (kind.Middle * shape.y) - spin * Vector3.Scale(middle, shape);
+            if (pivot.gameObject.activeSelf == act.Hidden) pivot.gameObject.SetActive(!act.Hidden);
+            model.Flash(act.Flash);
+            act.Jump = false;
+        }
+
+        private void Unstage()
+        {
+            float high = act.Lift;
+            act = default;
+            pivot.localPosition = Vector3.zero;
+            pivot.localRotation = Quaternion.identity;
+            pivot.localScale = Vector3.one;
+            if (!pivot.gameObject.activeSelf) pivot.gameObject.SetActive(true);
+            model.Flash(false);
+            if (shadow)
+            {
+                shadow.enabled = !riding && !mounted;
+                shadow.transform.localPosition = new Vector3(0, .012f, 0);
+                shadow.transform.localScale = new Vector3(kind.ShadowWidth, 1, kind.ShadowLength);
+            }
+            if (riding || mounted) return;
+            // Pets with wings go on from the height they have.
+            if (Air > 0) position.y += high;
+            previous = position;
+            body.position = position;
+            walker.Place(position);
+            motion.StopPet();
+            following = true;
+        }
+
+        // ---- high five and fist bump
+        private Transform Raised(Component player, out string side)
+        {
+            side = null;
+            var head = QuestGame.Head(player);
+            if (!head) return null;
+            foreach (string name in new[] { "RightController", "LeftController" })
+            {
+                var palm = QuestGame.Palm(player, name);
+                if (!palm || palm.position.y < head.position.y - .08f) continue;
+                side = name;
+                return palm;
+            }
+            return null;
+        }
+
+        private void Watch5(float now, float dt)
+        {
+            if (Remote || now < fiveNext || errand != Errand.None || riding || mounted || walker.Hopping || now < scaredUntil) { raisedFor = 0; return; }
+            var head = QuestGame.Head(owner);
+            var hand = Raised(owner, out string side);
+            bool bump = false;
+            if (!hand && !Pointer.On)
+                // A closed, empty hand held out towards the pet.
+                foreach (string name in new[] { "RightController", "LeftController" })
+                {
+                    var palm = QuestGame.Palm(owner, name);
+                    if (!palm) continue;
+                    var out_ = palm.position - head.position;
+                    if (out_.y is > -.18f or < -.75f || Flat(out_).magnitude < .34f || Vector3.Dot(Flat(out_).normalized, Flat(position - head.position).normalized) < .55f) continue;
+                    var one = QuestGame.Hand(owner, name);
+                    if (!QuestGame.Pressed(QuestGame.Button(one, "Interact")) || QuestGame.IsHolding(QuestGame.Interactor(one))) continue;
+                    hand = palm;
+                    side = name;
+                    bump = true;
+                    break;
+                }
+            if (!hand || motion.Speed > .6f || Flat(position - head.position).magnitude > 3.6f || !bump && QuestGame.IsHolding(QuestGame.Interactor(QuestGame.Hand(owner, side))))
+            {
+                raisedFor = 0;
+                return;
+            }
+            // Held still. A waving hand means something else.
+            bool still = (hand.position - palmLast).magnitude < .32f * dt + .002f;
+            palmLast = hand.position;
+            raisedFor = still ? raisedFor + dt : 0;
+            if (raisedFor < (bump ? .55f : .45f)) return;
+            raisedFor = 0;
+            fiveSide = side;
+            Five(hand, bump);
+        }
+
+        private void Five(Transform hand, bool bump)
+        {
+            if (!hand) return;
+            float now = Time.time;
+            Wake();
+            EndTrick();
+            fiveHand = hand;
+            fist = bump;
+            fiveAt = now;
+            fiveBefore = 0;
+            fiveNext = now + 6;
+            fiveFrom = position;
+            fiveStart = Air > 0 ? walker.Altitude : 0;
+            if (Air > 0) fiveFrom.y -= walker.Altitude;
+            floorY = fiveFrom.y;
+            position = previous = fiveFrom;
+            var way = Flat(position - hand.position);
+            way = way.sqrMagnitude > .02f ? way.normalized : Flat(QuestGame.Head(owner).forward).normalized;
+            fiveSpot = hand.position + way * (bump ? Wide + .14f : Wide * .7f);
+            fiveSpot.y = fiveFrom.y;
+            fiveHeight = Mathf.Clamp(hand.position.y - floorY - (bump ? kind.Middle * Scale : Tall * .82f), 0, 2.6f);
+            if (!Remote) Changed?.Invoke(Note(false, HighFive));
+        }
+
+        // Runs under the hand, jumps, and hits it right in the middle.
+        private bool Jump(float now)
+        {
+            float t = now - fiveAt, run = Mathf.Clamp(Flat(fiveSpot - fiveFrom).magnitude / 4.2f, .18f, .8f), up = fist ? .24f : .34f, hit = run + up;
+            if (t > hit + .55f)
+            {
+                fiveAt = -9;
+                return false;
+            }
+            var face = fiveHand ? Flat(fiveHand.position - fiveSpot) : act.Facing;
+            float rest = Air > 0 ? Air * .6f : 0;
+            act = new Act { At = Vector3.Lerp(fiveFrom, fiveSpot, Mathf.Clamp01(t / run)), Pace = 1, Facing = t < run && Flat(fiveSpot - fiveFrom).magnitude > .2f ? Flat(fiveSpot - fiveFrom) : face, Lift = Mathf.Lerp(fiveStart, rest, t / run) };
+            if (t < run)
+            {
+                act.Running = 4.4f;
+                return true;
+            }
+            act.Clip = kind.Hands ? PetAnimator.EmoteA : PetAnimator.Jump;
+            float q = (t - run) / up;
+            if (q < 1)
+            {
+                act.Lift = Mathf.Lerp(rest, fiveHeight, 1 - (1 - q) * (1 - q));
+                act.Pitch = fist ? -10 : -24 * q;
+                act.Squash = -.16f;
+            }
+            else
+            {
+                float down = (t - hit) / .55f;
+                act.Lift = Mathf.Lerp(fiveHeight, rest, down * down);
+                act.Pitch = fist ? 0 : -24 - 336 * Mathf.Clamp01(down * 1.2f);
+            }
+            if (fiveBefore < hit && t >= hit)
+            {
+                var at = fiveHand ? fiveHand.position : body.position + Vector3.up * Tall;
+                var tone = Palette.Of(index);
+                // Taking the hand away is allowed. Then it only slaps air.
+                if ((at - (fiveSpot + Vector3.up * (fiveHeight + Tall * .6f))).magnitude < .9f)
+                {
+                    Sparks.Hit(tone, at, floorY, fist ? .9f : 1.1f);
+                    Sparks.Burst(Palette.Gold, at, 8, 1.7f, .6f, .11f, 2);
+                    Sparks.Sound(fist ? "hit3" : "clap", at, 1);
+                    if (!Remote)
+                    {
+                        QuestGame.Buzz(.8f, .12f, fiveSide);
+                        Grow_(1);
+                        memory["fives"]++;
+                    }
+                }
+                Say("happy", 1);
+            }
+            fiveBefore = t;
+            return true;
+        }
+
+        private float fiveBefore;
+
+        // ---- water: splashes on the way in, shakes it all off afterwards
+        private void World(float now, float dt)
+        {
+            if (now >= wetAt)
+            {
+                wetAt = now + .25f;
+                float deep = Air > 0 && walker.Altitude > .3f ? 0 : QuestGame.Water(position);
+                bool inside = deep > .03f;
+                var surface = position + Vector3.up * deep;
+                if (inside && wetness <= 0)
+                {
+                    Sparks.Splash(surface, Mathf.Clamp(Scale, .6f, 2));
+                    Sparks.Sound("splash", surface, .8f, Random.Range(.95f, 1.1f));
+                }
+                else if (inside && motion.PetSpeed > .5f)
+                {
+                    Sparks.Splash(surface, .45f * Mathf.Clamp(Scale, .6f, 2));
+                    if (now > stepSplash)
+                    {
+                        stepSplash = now + .8f;
+                        Sparks.Sound("splash", surface, .3f, Random.Range(1.2f, 1.45f));
+                    }
+                }
+                if (!inside && wetness > 0) shakeAt = now + .7f;
+                wetness = inside ? 1 : 0;
+            }
+            float t = now - shakeAt;
+            if (t is < 0 or > 1.1f || walker.Hopping) return;
+            if (trick > 0) EndTrick();
+            idleAt = Mathf.Max(idleAt, now + 2);
+            // From head to tail, fast.
+            float power = Mathf.Sin(t / 1.1f * Mathf.PI);
+            pivot.localRotation = Quaternion.Euler(0, 0, 17 * power * Mathf.Sin(t * 58));
+            if (now > shakeDrop)
+            {
+                shakeDrop = now + .035f;
+                var way = Random.onUnitSphere;
+                way.y = Mathf.Abs(way.y) * .7f;
+                Sparks.Add(Palette.Drop, body.position + Vector3.up * kind.Middle * Scale, way * Random.Range(1.4f, 2.6f), .5f, .05f * Mathf.Clamp(Scale, .7f, 1.6f), .7f, Sparks.Way.Along, .4f, 6, 0, 0, 1.4f);
+            }
+            if (t + dt > 1.1f) pivot.localRotation = Quaternion.identity;
         }
 
         // On the shoulder only the hands matter: petting still works.
@@ -997,7 +1422,7 @@ namespace PetModATT.Client
             minuteAt = now + 60;
             memory["minutes"]++;
             memory["last seen"] = Memory.Today;
-            Grow(.35f);
+            Grow_(.35f);
         }
 
         // Anyone near the guarded place, except the player and old friends.
@@ -1135,6 +1560,8 @@ namespace PetModATT.Client
 
             walker.Remember(feet);
             React(now, dt);
+            World(now, dt);
+            Watch5(now, dt);
             // Flying pets land to sleep and to sit.
             walker.Hover = Flying && !sleeping && trick != PetAnimator.Sit ? Air * Mathf.Lerp(1, Scale, .4f) + .06f * Mathf.Sin(now * 1.3f) : 0;
             bool sent = errand is Errand.Go or Errand.Fetch or Errand.Guard;
@@ -1224,8 +1651,8 @@ namespace PetModATT.Client
                 nextSnore = now + 8;
             }
 
-            // A sitting pet gets up when the player leaves.
-            if (trick == PetAnimator.Sit && distance > Near + 1.6f) EndTrick();
+            // A sitting or dancing pet stops when the player leaves.
+            if (trick is PetAnimator.Sit or PetAnimator.Dance && distance > Near + 1.6f) EndTrick();
             // Steps, walls and corners: the walker finds the way.
             var way = sent ? walker.Route(destination, goal, now) : walker.Route(destination, feet, now);
             bool detour = way != destination;
@@ -1237,7 +1664,7 @@ namespace PetModATT.Client
             motion.Steer(delta.x, delta.z, walking && !sent && !detour, petted || sleeping || trick > 0 || settled || standing, dt);
             Move(new Vector3(motion.PetX, 0, motion.PetZ), feet, now, dt);
 
-            glow.intensity = Mathf.MoveTowards(glow.intensity, kind.Light * (petted ? 1.6f : sleeping ? .5f : 1), dt * 2);
+            glow.intensity = Mathf.MoveTowards(glow.intensity, kind.Light * (petted ? 1.6f : sleeping ? .5f : 1) * (senses.Night ? 2.3f : 1), dt * 2);
         }
 
         private void Leave()
@@ -1466,7 +1893,7 @@ namespace PetModATT.Client
             ["level"] = "happy", ["sleep"] = "happy", ["more"] = "fetch", ["lonely"] = "wait", ["roar"] = "chat", ["fight"] = "danger", ["attack"] = "danger", ["hit"] = "bump", ["win"] = "happy", ["lose"] = "wait", ["fly"] = "happy", ["fuse"] = "level", ["laugh"] = "happy", ["show"] = "happy"
         };
 
-        private float SizePitch => size == 1 ? .9f : size == 2 ? 1.16f : 1;
+        private float SizePitch => grown > 0 ? .62f : size == 1 ? .9f : size == 2 ? 1.16f : 1;
 
         private void Speak(string sound, float volume, float pitch = 1)
         {

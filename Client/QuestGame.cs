@@ -267,6 +267,51 @@ namespace PetModATT.Client
             return info == null ? "0" : Convert.ToString(Read(info, "Identifier"), System.Globalization.CultureInfo.InvariantCulture).Replace('\t', ' ').Replace('\n', ' ');
         }, "0");
 
+        private static MethodInfo buzz;
+
+        // A short tremble in the hands, with the strength the player chose in the game's settings.
+        public static void Buzz(float strength, float seconds, string only = null) => Try("vibration", () =>
+        {
+            foreach (string side in new[] { "RightController", "LeftController" })
+            {
+                if (only != null && only != side) continue;
+                var hand = Hand(Current, side);
+                if (!hand) continue;
+                buzz ??= hand.GetType().GetMethods().Single(m => m.Name == "TriggerHaptic" && m.GetParameters().Length == 3 && m.GetParameters()[0].ParameterType == typeof(float));
+                buzz.Invoke(hand, new object[] { Mathf.Clamp01(strength), Mathf.Clamp(seconds, .02f, .5f), 80f });
+            }
+            return true;
+        }, false);
+
+        private static readonly Type WaterType = Game.GetType("Il2CppStylizedWaterShader.StylizedWater");
+        private static readonly List<Bounds> Lakes = new();
+        private static float lakesAt;
+
+        // How deep a place is under water, or zero. Lakes and rivers are flat objects with the game's water look.
+        public static float Water(Vector3 place) => Try("water", () =>
+        {
+            if (WaterType == null) return 0;
+            if (Time.time >= lakesAt)
+            {
+                lakesAt = Time.time + 20;
+                Lakes.Clear();
+                var find = typeof(Object).GetMethods().Single(m => m.Name == "FindObjectsOfType" && m.IsGenericMethodDefinition && m.GetParameters().Length == 0);
+                foreach (var one in ((IEnumerable)find.MakeGenericMethod(WaterType).Invoke(null, null)).Cast<Component>())
+                {
+                    var skin = one ? one.GetComponent<Renderer>() : null;
+                    if (skin && skin.bounds.size.y < 3) Lakes.Add(skin.bounds);
+                }
+            }
+            foreach (var lake in Lakes)
+            {
+                if (place.x < lake.min.x || place.x > lake.max.x || place.z < lake.min.z || place.z > lake.max.z) continue;
+                float deep = lake.max.y - place.y;
+                // Further down is a cave below the lake, not its bed.
+                if (deep is > 0 and < 2.5f) return deep;
+            }
+            return 0;
+        }, 0f);
+
         private static object releasing;
         private static float releaseAt;
 
