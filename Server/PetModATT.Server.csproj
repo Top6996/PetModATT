@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <ModSide>Server</ModSide>
+    <Version>1.0</Version>
+    <AssemblyName>PetModATT.$(ModSide).v$(Version)</AssemblyName>
+  </PropertyGroup>
+</Project>

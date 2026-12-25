@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <ModSide>Client</ModSide>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
+    <Version>2.1</Version>
+    <!-- No debug file, so the DLL holds no folder names from the computer it was built on. -->
+    <DebugType>none</DebugType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>PetModATT.$(ModSide).v$(Version)</AssemblyName>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Games\Alta\A Township Tale</GameDir>
+    <MelonLoaderDir Condition="'$(MelonLoaderDir)' == ''">$(GameDir)\MelonLoader\net6</MelonLoaderDir>
+    <GameManagedDir Condition="'$(GameManagedDir)' == ''">$(GameDir)\A Township Tale_Data\Managed</GameManagedDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="0Harmony" HintPath="$(MelonLoaderDir)\0Harmony.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule;UnityEngine.PhysicsModule">
+      <HintPath>$(GameManagedDir)\%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <EmbeddedResource Include="Assets\*" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

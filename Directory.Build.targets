@@ -1,0 +1,18 @@
+<Project>
+  <PropertyGroup>
+    <AssemblyVersion>$(Version).0.0</AssemblyVersion>
+    <FileVersion>$(AssemblyVersion)</FileVersion>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Games\Alta\A Township Tale</GameDir>
+    <MelonLoaderDir Condition="'$(MelonLoaderDir)' == ''">$(GameDir)\MelonLoader\net472</MelonLoaderDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="MelonLoader" HintPath="$(MelonLoaderDir)\MelonLoader.dll" Private="false" />
+    <AssemblyAttribute Include="MelonLoader.MelonInfoAttribute">
+      <_Parameter1>typeof(PetModATT.$(ModSide).$(ModSide)Mod)</_Parameter1>
+      <_Parameter1_IsLiteral>true</_Parameter1_IsLiteral>
+      <_Parameter2>Pet Mod ATT $(ModSide)</_Parameter2>
+      <_Parameter3>$(Version)</_Parameter3>
+      <_Parameter4>Pet Mod ATT</_Parameter4>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>
