@@ -3,13 +3,13 @@
 Pets for **A Township Tale** on Meta Quest, made for the **Modding Tavern** client.
 They follow you, fetch things, talk, fight, wear outfits and let you fly on their back.
 
-**[⬇ Download the latest version](../../releases/latest)**
+### [⬇ Download Pet Mod ATT 2.1](https://github.com/Top6996/PetModATT/raw/main/Download/PetModATT.Client.v2.1.dll)
 
 ![Fused pets](docs/fusions.jpg)
 
 ## Install
 
-1. Download `PetModATT.Client.v2.1.dll` from the [releases page](../../releases/latest).
+1. Download [`PetModATT.Client.v2.1.dll`](https://github.com/Top6996/PetModATT/raw/main/Download/PetModATT.Client.v2.1.dll).
 2. Put it in the `Mods` folder of your Modding Tavern client.
 3. Delete any older `PetModATT` DLL from that folder. Keep only one.
 4. Start the game, open the **Y wheel** and pick the **bone**.
@@ -59,6 +59,7 @@ Pets remember you: the more time you spend together, the higher their friendship
 
 | Folder | Contents |
 | --- | --- |
+| `Download` | The finished mod, ready to install |
 | `Client` | The mod itself (C#), with all models, pictures and sounds in `Client/Assets` |
 | `Tools` | Scripts that made the models, animations, icons and sounds (Blender 5.3 and Python) |
 | `Tests` | Logic tests, plus a simulated play-through in Unity 2022.2 |
